@@ -1,0 +1,315 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BLE RSSI測定テスト</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      margin: 0;
+      padding: 20px;
+      background: #f4f6f8;
+      color: #222;
+    }
+
+    h1 {
+      font-size: 23px;
+    }
+
+    button {
+      padding: 13px 18px;
+      margin: 5px 5px 12px 0;
+      border: none;
+      border-radius: 7px;
+      font-size: 16px;
+      color: white;
+      background: #1769aa;
+    }
+
+    button:disabled {
+      background: #999;
+    }
+
+    .status, .info {
+      background: white;
+      padding: 14px;
+      margin: 10px 0;
+      border-radius: 8px;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      background: white;
+      border-radius: 8px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 520px;
+    }
+
+    th, td {
+      padding: 11px 7px;
+      border-bottom: 1px solid #ddd;
+      text-align: center;
+    }
+
+    th {
+      background: #e8edf2;
+    }
+
+    .rssi {
+      font-size: 20px;
+      font-weight: bold;
+    }
+
+    #log {
+      background: #20252b;
+      color: #d8f5d0;
+      padding: 12px;
+      border-radius: 8px;
+      height: 180px;
+      overflow-y: auto;
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>BLE RSSI測定テスト</h1>
+  <p>ビーコンの受信電波強度を確認するためのテストページです。</p>
+
+  <button id="startButton">スキャン開始</button>
+  <button id="stopButton" disabled>スキャン停止</button>
+
+  <div class="status">
+    <strong>状態：</strong>
+    <span id="status">停止中</span>
+  </div>
+
+  <div class="info">
+    <p>検知したビーコン：<strong id="count">0</strong> 台</p>
+    <p>受信イベント数：<strong id="events">0</strong> 回</p>
+  </div>
+
+  <h2>ビーコン受信状況</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>ビーコン</th>
+          <th>Minor</th>
+          <th>RSSI</th>
+          <th>Tx Power</th>
+          <th>受信回数</th>
+        </tr>
+      </thead>
+      <tbody id="beaconTable">
+        <tr>
+          <td colspan="5">まだ検知されていません</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>受信ログ</h2>
+  <div id="log">ここに受信情報が表示されます。</div>
+
+<script>
+  const TARGET_UUID = "FDA50693A4E24FB1AFCFC6EB07647825";
+  const TARGET_MAJOR = 1;
+
+  const beaconNames = {
+    1: "R1Beacon",
+    2: "R2Beacon",
+    3: "R3Beacon",
+    4: "R4Beacon",
+    5: "R5Beacon",
+    6: "R6Beacon"
+  };
+
+  const beacons = {};
+  let scan = null;
+  let eventCount = 0;
+
+  const statusText = document.getElementById("status");
+  const table = document.getElementById("beaconTable");
+  const logArea = document.getElementById("log");
+
+  function writeLog(message) {
+    const time = new Date().toLocaleTimeString();
+    logArea.textContent =
+      `[${time}] ${message}\n` + logArea.textContent;
+  }
+
+  function parseIBeacon(data) {
+    if (!data || data.byteLength < 23) return null;
+
+    // iBeacon識別ヘッダー
+    if (data.getUint16(0, false) !== 0x0215) return null;
+
+    let uuid = "";
+
+    for (let i = 2; i < 18; i++) {
+      uuid += data.getUint8(i).toString(16).padStart(2, "0");
+    }
+
+    const major = data.getUint16(18, false);
+    const minor = data.getUint16(20, false);
+    const measuredPower = data.getInt8(22);
+
+    return {
+      uuid: uuid.toUpperCase(),
+      major,
+      minor,
+      measuredPower
+    };
+  }
+
+  function handleAdvertisement(event) {
+    const manufacturerData = event.manufacturerData;
+    if (!manufacturerData) return;
+
+    // AppleのManufacturer ID
+    const data = manufacturerData.get(0x004C);
+    if (!data) return;
+
+    const beacon = parseIBeacon(data);
+    if (!beacon) return;
+
+    if (beacon.uuid !== TARGET_UUID) return;
+    if (beacon.major !== TARGET_MAJOR) return;
+
+    const minor = beacon.minor;
+    if (!beaconNames[minor]) return;
+
+    eventCount++;
+
+    if (!beacons[minor]) {
+      beacons[minor] = {
+        rssi: null,
+        txPower: null,
+        measuredPower: null,
+        count: 0
+      };
+    }
+
+    beacons[minor].rssi =
+      typeof event.rssi === "number" ? event.rssi : null;
+
+    beacons[minor].txPower =
+      typeof event.txPower === "number" ? event.txPower : null;
+
+    beacons[minor].measuredPower = beacon.measuredPower;
+    beacons[minor].count++;
+
+    document.getElementById("count").textContent =
+      Object.keys(beacons).length;
+
+    document.getElementById("events").textContent = eventCount;
+
+    updateTable();
+
+    writeLog(
+      `${beaconNames[minor]} / RSSI: ${
+        event.rssi ?? "取得できません"
+      } dBm / Tx Power: ${
+        event.txPower ?? "取得できません"
+      } dBm`
+    );
+  }
+
+  function updateTable() {
+    table.innerHTML = "";
+
+    for (let minor = 1; minor <= 6; minor++) {
+      const b = beacons[minor];
+      if (!b) continue;
+
+      const row = document.createElement("tr");
+
+      const values = [
+        beaconNames[minor],
+        minor,
+        b.rssi === null ? "取得不可" : `${b.rssi} dBm`,
+        b.txPower === null ? "取得不可" : `${b.txPower} dBm`,
+        b.count
+      ];
+
+      values.forEach((value, index) => {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        if (index === 2) cell.className = "rssi";
+        row.appendChild(cell);
+      });
+
+      table.appendChild(row);
+    }
+  }
+
+  document.getElementById("startButton").addEventListener(
+    "click", async () => {
+      try {
+        if (!window.isSecureContext) {
+          throw new Error("HTTPSでページを開いてください。");
+        }
+
+        if (!navigator.bluetooth ||
+            !navigator.bluetooth.requestLEScan) {
+          throw new Error(
+            "このブラウザではBLEスキャン機能を利用できません。"
+          );
+        }
+
+        statusText.textContent = "スキャン準備中";
+
+        scan = await navigator.bluetooth.requestLEScan({
+          acceptAllAdvertisements: true,
+          keepRepeatedDevices: true
+        });
+
+        navigator.bluetooth.addEventListener(
+          "advertisementreceived",
+          handleAdvertisement
+        );
+
+        statusText.textContent = "スキャン中";
+        document.getElementById("startButton").disabled = true;
+        document.getElementById("stopButton").disabled = false;
+
+        writeLog("スキャンを開始しました。");
+
+      } catch (error) {
+        statusText.textContent = "エラー";
+        writeLog(`${error.name}: ${error.message}`);
+      }
+    }
+  );
+
+  document.getElementById("stopButton").addEventListener(
+    "click", () => {
+      if (scan) {
+        scan.stop();
+        scan = null;
+      }
+
+      navigator.bluetooth.removeEventListener(
+        "advertisementreceived",
+        handleAdvertisement
+      );
+
+      statusText.textContent = "停止中";
+      document.getElementById("startButton").disabled = false;
+      document.getElementById("stopButton").disabled = true;
+
+      writeLog("スキャンを停止しました。");
+    }
+  );
+</script>
+
+</body>
+</html>
